@@ -9,6 +9,7 @@ backend/*.lock
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/dist.tar.gz
 frontend/.env
 frontend/public/config.js
 frontend/package-lock.json
