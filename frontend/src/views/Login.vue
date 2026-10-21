@@ -2,10 +2,10 @@
   <div class="d-flex justify-content-center align-items-center" style="min-height: 80vh">
     <div class="card shadow-sm" style="width: 24rem">
       <div class="logo-wrapper">
-          <img src="/blattaforma-logo.png" alt="Logo" />
+          <img :src="config.siteIcon" alt="Logo" />
       </div>
       <div class="card-body text-center p-4">
-        <h1 class="h3 mb-3">Blattaforma</h1>
+        <h1 class="h3 mb-3">{{ config.siteTitle }}</h1>
         <p class="text-muted mb-4">Accedi per continuare.</p>
         <button v-if="googleEnabled" class="btn btn-outline-primary w-100 mb-2" @click="loginGoogle">
           <i class="bi bi-google me-2"></i>Accedi con Google

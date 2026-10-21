@@ -2,8 +2,8 @@
   <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
     <div class="container-xxl">
       <router-link class="navbar-brand d-flex align-items-center" to="/">
-        <img src="/blattaforma-logo.png" alt="Blattaforma" height="32" class="me-2" />
-        Blattaforma
+        <img :src="config.siteIcon" :alt="config.siteTitle" height="32" class="me-2" />
+        {{ config.siteTitle }}
       </router-link>
       <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
         data-bs-target="#navContent" aria-controls="navContent"

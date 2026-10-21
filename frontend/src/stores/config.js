@@ -12,6 +12,13 @@ export const useConfigStore = defineStore('config', {
     enabledModules: null,
   }),
 
+  getters: {
+    // I default coincidono con quelli del backend, così login e menu restano
+    // corretti anche se la config pubblica non si carica.
+    siteTitle: (state) => state.options.global?.site_title || 'Blattaforma',
+    siteIcon: (state) => state.options.global?.site_icon || '/blattaforma-logo.png',
+  },
+
   actions: {
     async load() {
       try {

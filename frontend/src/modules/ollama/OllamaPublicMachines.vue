@@ -2,7 +2,7 @@
   <div>
     <div class="d-flex align-items-center mb-4">
       <router-link to="/login" title="Torna alla home">
-        <img src="/blattaforma-logo.png" alt="Blattaforma" height="32" class="me-2" />
+        <img :src="config.siteIcon" :alt="config.siteTitle" height="32" class="me-2" />
       </router-link>
       <h1 class="mb-0">Macchine Ollama</h1>
     </div>
@@ -84,6 +84,9 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
 import api from '../../api/axios'
+import { useConfigStore } from '../../stores/config'
+
+const config = useConfigStore()
 
 const AUTO_REFRESH_INTERVAL_MS = 15000
 

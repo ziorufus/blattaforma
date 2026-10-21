@@ -2,7 +2,7 @@
   <div>
     <div class="d-flex align-items-center mb-4">
       <router-link to="/login" title="Torna alla home">
-        <img src="/blattaforma-logo.png" alt="Blattaforma" height="32" class="me-2" />
+        <img :src="config.siteIcon" :alt="config.siteTitle" height="32" class="me-2" />
       </router-link>
       <h1 class="mb-0">Stato delle API</h1>
     </div>
@@ -49,8 +49,11 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
 import api from '../../api/axios'
+import { useConfigStore } from '../../stores/config'
 import { copyToClipboard } from '../../utils/clipboard'
 import { statusBadgeClass, statusLabel, formatDateTime } from './statusBadge'
+
+const config = useConfigStore()
 
 const POLL_INTERVAL_MS = 20000
 

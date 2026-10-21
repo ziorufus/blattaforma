@@ -36,6 +36,20 @@ PUBLIC_PAGE_PREFIX = "public_page_"
 
 
 class GlobalOptions(BaseModel):
+    site_title: str = Field(
+        "Blattaforma",
+        min_length=1,
+        title="Titolo del sito",
+        description="Nome mostrato nella schermata di login, nel menu in alto e nel titolo della scheda del browser.",
+        json_schema_extra={"public": True},
+    )
+    site_icon: str = Field(
+        "/blattaforma-logo.png",
+        min_length=1,
+        title="Icona del sito",
+        description="URL dell'immagine usata come logo e favicon: assoluto (https://...) o percorso servito dal frontend (es. /blattaforma-logo.png).",
+        json_schema_extra={"public": True},
+    )
     google_auth_enabled: bool = Field(
         True,
         title="Accesso con Google",
