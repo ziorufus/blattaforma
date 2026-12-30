@@ -51,6 +51,10 @@ LOAD_MODEL_TIMEOUT = 1800.0
 UNLOAD_MODEL_TIMEOUT = 30.0
 PULL_MODEL_TIMEOUT = None
 
+# Limiti del contesto richiedibile al caricamento (in token).
+MIN_CONTEXT_SIZE = 1024
+MAX_CONTEXT_SIZE = 1048576
+
 
 class OllamaOptions(BaseModel):
     max_minutes: int = Field(
@@ -274,6 +278,9 @@ class ModelInfo(BaseModel):
     name: str
     size_bytes: int
     context_size: int | None = None
+    # Contesto massimo dichiarato dal modello (GGUF `<arch>.context_length`),
+    # solo per i modelli disponibili; None se sconosciuto.
+    max_context_size: int | None = None
     pinned: bool = False
     pinned_by_email: str | None = None
 
@@ -309,7 +316,7 @@ class PublicMachineOut(BaseModel):
 
 class LoadModelRequest(BaseModel):
     model: str
-    context_size: int = 65536
+    context_size: int = Field(65536, ge=MIN_CONTEXT_SIZE, le=MAX_CONTEXT_SIZE)
 
 
 class PullModelRequest(BaseModel):
@@ -512,6 +519,38 @@ def _bucketize(
 
 def _auth_header(api_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
+
+
+# Contesto massimo per modello, letto da /api/show. Chiave (machine_id, digest):
+# se il modello viene riscaricato il digest cambia e la voce viene ricalcolata.
+# Cache per processo (ogni worker uvicorn ha la sua): costa al più una
+# /api/show per modello e worker. Si memorizzano solo le risposte riuscite.
+_max_context_cache: dict[tuple[int, str], int | None] = {}
+
+
+async def _fetch_max_context(
+    client: httpx.AsyncClient, machine: "OllamaMachine", model: str, digest: str | None
+) -> int | None:
+    key = (machine.id, digest or f"name:{model}")
+    if key in _max_context_cache:
+        return _max_context_cache[key]
+    try:
+        resp = await client.post(
+            f"http://{machine.ip_address}:{OLLAMA_READ_PORT}/api/show",
+            json={"model": model},
+            headers=_auth_header(machine.api_key_read),
+        )
+        resp.raise_for_status()
+        model_info = resp.json().get("model_info") or {}
+    except Exception:
+        return None
+    value = next(
+        (v for k, v in model_info.items() if k.endswith(".context_length") and isinstance(v, int) and v > 0),
+        None,
+    )
+    if digest:
+        _max_context_cache[key] = value
+    return value
 
 
 def _utcnow() -> datetime:
@@ -1145,10 +1184,24 @@ async def machine_status(
             )
             resp.raise_for_status()
             data = resp.json()
-            out.available_models = [
-                ModelInfo(name=m.get("name") or m.get("model"), size_bytes=m.get("size") or 0)
+            base_models = [
+                m
                 for m in data.get("models", [])
                 if not _is_derived_model(m.get("name") or m.get("model") or "")
+            ]
+            max_contexts = await asyncio.gather(
+                *(
+                    _fetch_max_context(client, machine, m.get("name") or m.get("model"), m.get("digest"))
+                    for m in base_models
+                )
+            )
+            out.available_models = [
+                ModelInfo(
+                    name=m.get("name") or m.get("model"),
+                    size_bytes=m.get("size") or 0,
+                    max_context_size=max_ctx,
+                )
+                for m, max_ctx in zip(base_models, max_contexts)
             ]
         except Exception:
             errors.append("Ollama (list) non raggiungibile")
@@ -1202,6 +1255,15 @@ async def load_model(
     derived = _derived_model_name(payload.model, payload.context_size)
     try:
         async with httpx.AsyncClient(timeout=LOAD_MODEL_TIMEOUT) as client:
+            # Oltre il contesto di addestramento Ollama ridurrebbe num_ctx in
+            # silenzio, lasciando una variante dal nome fuorviante: rifiutiamo.
+            # Se il massimo non è noto (show fallita) lasciamo procedere.
+            max_ctx = await _fetch_max_context(client, machine, payload.model, None)
+            if max_ctx is not None and payload.context_size > max_ctx:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Il modello supporta al massimo un contesto di {max_ctx} token",
+                )
             # Always (re)create a derived model with num_ctx baked into its
             # Modelfile. It's a tiny manifest that shares the base's weight
             # blobs; recreating it costs next to nothing and re-aligns it if the

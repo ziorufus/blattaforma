@@ -260,7 +260,12 @@
                 </td>
                 <td>
                   <div class="input-group input-group-sm">
-                    <select v-model="m.selectedModel" class="form-select" :disabled="m.loadingModel">
+                    <select
+                      v-model="m.selectedModel"
+                      class="form-select"
+                      :disabled="m.loadingModel"
+                      @change="clampContextSize(m)"
+                    >
                       <option value="">[Seleziona il modello]</option>
                       <option
                         v-for="am in sortedAvailableModels(m)"
@@ -279,7 +284,7 @@
                       :disabled="m.loadingModel"
                       title="Dimensione del contesto"
                     >
-                      <option v-for="opt in CONTEXT_SIZE_OPTIONS" :key="opt.value" :value="opt.value">
+                      <option v-for="opt in contextSizeOptions(m)" :key="opt.value" :value="opt.value">
                         {{ opt.label }}
                       </option>
                     </select>
@@ -424,6 +429,9 @@ const CONTEXT_SIZE_OPTIONS = [
   { value: 32768, label: '32K' },
   { value: 65536, label: '64K' },
   { value: 131072, label: '128K' },
+  { value: 262144, label: '256K' },
+  { value: 524288, label: '512K' },
+  { value: 1048576, label: '1M' },
 ]
 
 const machines = ref([])
@@ -492,7 +500,33 @@ function formatPower(v) {
 
 function formatContext(v) {
   if (v === null || v === undefined) return '-'
+  if (v >= 1048576 && v % 1048576 === 0) return `${v / 1048576}M`
   return `${Math.round(v / 1024)}K`
+}
+
+// Contesto massimo del modello selezionato (null se sconosciuto o nessuna scelta).
+function selectedMaxContext(m) {
+  const am = (m.available_models || []).find((x) => x.name === m.selectedModel)
+  return am?.max_context_size || null
+}
+
+// Opzioni di contesto ammesse per il modello selezionato: quelle standard fino
+// al massimo del modello, più il massimo esatto se non è già tra le opzioni
+// (es. 40960). Senza massimo noto si mostrano tutte.
+function contextSizeOptions(m) {
+  const max = selectedMaxContext(m)
+  if (!max) return CONTEXT_SIZE_OPTIONS
+  const opts = CONTEXT_SIZE_OPTIONS.filter((o) => o.value <= max)
+  if (!opts.some((o) => o.value === max)) opts.push({ value: max, label: formatContext(max) })
+  return opts
+}
+
+// Cambiando modello, riporta il contesto scelto entro il massimo consentito.
+function clampContextSize(m) {
+  const max = selectedMaxContext(m)
+  if (max && m.selectedContextSize > max) {
+    m.selectedContextSize = contextSizeOptions(m).at(-1).value
+  }
 }
 
 // I modelli caricati sono varianti derivate con il contesto nel nome
