@@ -6,7 +6,7 @@
         <div class="dropdown">
           <a
             type="button"
-            class="btn btn-outline-secondary dropdown-toggle mb-3 mb-md-0 d-block d-md-inline"
+            class="btn btn-outline-secondary dropdown-toggle mb-3 mb-md-0 d-block"
             data-bs-toggle="dropdown"
             id="dropdown-info"
           >
