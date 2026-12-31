@@ -180,6 +180,8 @@ più worker). Nei thread in background usare `options.read_options(MODULE_NAME)`
 che apre una sessione propria. Un'opzione dichiarata con
 `json_schema_extra={"public": True}` è leggibile anche senza login da
 `/api/options/public` (nel frontend: `useConfigStore().option(scope, key)`).
+`json_schema_extra={"secret": True}` maschera il valore nella pagina Opzioni
+(resta in chiaro nel DB e nelle API riservate agli admin).
 
 Le pagine pubbliche (`public.js`) vanno dichiarate anche nel backend con
 `MODULE_PUBLIC_PAGES = {"<name della rotta>": "Etichetta"}`: ognuna riceve un

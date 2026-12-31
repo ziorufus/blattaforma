@@ -70,6 +70,22 @@
                   :max="o.json_schema.maximum ?? o.json_schema.exclusiveMaximum"
                   :step="o.json_schema.type === 'integer' ? 1 : 'any'"
                 />
+                <div v-else-if="kind(o) === 'secret'" class="input-group">
+                  <input
+                    v-model="drafts[id(s, o)]"
+                    :type="revealed[id(s, o)] ? 'text' : 'password'"
+                    class="form-control"
+                    autocomplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-outline-secondary"
+                    title="Mostra/nascondi valore"
+                    @click="revealed[id(s, o)] = !revealed[id(s, o)]"
+                  >
+                    <i class="bi" :class="revealed[id(s, o)] ? 'bi-eye-slash' : 'bi-eye'"></i>
+                  </button>
+                </div>
                 <input
                   v-else-if="kind(o) === 'string'"
                   v-model="drafts[id(s, o)]"
@@ -83,7 +99,7 @@
                   rows="4"
                 ></textarea>
                 <div class="small text-muted mt-1">
-                  Default: <code>{{ formatValue(o.default) }}</code>
+                  Default: <code v-if="o.default !== ''">{{ formatValue(o.default) }}</code><span v-else>vuoto</span>
                 </div>
                 <div v-if="o.updated_by" class="small text-muted">
                   Modificata da {{ o.updated_by }} il {{ formatDate(o.updated_at) }}
@@ -130,6 +146,7 @@ const scopes = ref([])
 const loading = ref(true)
 const drafts = reactive({})
 const busy = reactive({})
+const revealed = reactive({})
 
 const id = (s, o) => `${s.scope}.${o.key}`
 
@@ -140,7 +157,7 @@ function kind(o) {
   if (o.json_schema.enum) return 'enum'
   if (t === 'boolean') return 'boolean'
   if (t === 'integer' || t === 'number') return 'number'
-  if (t === 'string') return 'string'
+  if (t === 'string') return o.json_schema.secret ? 'secret' : 'string'
   return 'json'
 }
 

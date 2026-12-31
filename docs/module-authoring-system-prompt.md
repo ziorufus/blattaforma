@@ -107,6 +107,8 @@ più worker). Nei thread in background usare `options.read_options(MODULE_NAME)`
 che apre una sessione propria. Un'opzione dichiarata con
 `json_schema_extra={"public": True}` è leggibile anche senza login da
 `/api/options/public` (nel frontend: `useConfigStore().option(scope, key)`).
+`json_schema_extra={"secret": True}` maschera il valore nella pagina Opzioni
+(resta in chiaro nel DB e nelle API riservate agli admin).
 
 Un admin può disattivare un modulo dalla stessa pagina: tutte le sue rotte
 (anche quelle pubbliche) rispondono 404 e spariscono dal frontend. Un modulo

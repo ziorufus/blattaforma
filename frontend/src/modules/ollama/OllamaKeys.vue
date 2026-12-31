@@ -20,6 +20,7 @@
             <th>Nome</th>
             <th>Macchine</th>
             <th>Utente</th>
+            <th>LiteLLM</th>
             <th>Attivo</th>
             <th>Valore</th>
             <th class="text-end">Azioni</th>
@@ -40,6 +41,11 @@
             <td>
               <span v-if="k.user_email">{{ k.user_email }}</span>
               <span v-else class="text-muted">Nessuno</span>
+            </td>
+            <td>
+              <span class="badge" :class="k.use_litellm ? 'text-bg-success' : 'text-bg-secondary'">
+                {{ k.use_litellm ? 'Sì' : 'No' }}
+              </span>
             </td>
             <td>
               <span class="badge" :class="k.active ? 'text-bg-success' : 'text-bg-secondary'">
@@ -80,7 +86,7 @@
             </td>
           </tr>
           <tr v-if="keys.length === 0">
-            <td colspan="6" class="text-muted">Nessuna chiave configurata.</td>
+            <td colspan="7" class="text-muted">Nessuna chiave configurata.</td>
           </tr>
         </tbody>
       </table>
@@ -126,6 +132,10 @@
             <div class="form-check mb-3">
               <input id="active" v-model="form.active" class="form-check-input" type="checkbox" />
               <label class="form-check-label" for="active">Attivo</label>
+            </div>
+            <div class="form-check mb-3">
+              <input id="use-litellm" v-model="form.use_litellm" class="form-check-input" type="checkbox" />
+              <label class="form-check-label" for="use-litellm">Può usare LiteLLM</label>
             </div>
             <div class="mb-3">
               <label class="form-label">Utente associato</label>
@@ -198,6 +208,7 @@ const form = reactive({
   value: '',
   all_machines: false,
   active: true,
+  use_litellm: false,
   machine_ids: [],
   user_id: null,
 })
@@ -250,6 +261,7 @@ function resetForm() {
   form.value = ''
   form.all_machines = false
   form.active = true
+  form.use_litellm = false
   form.machine_ids = []
   form.user_id = null
 }
@@ -314,6 +326,7 @@ async function openEdit(key) {
     form.value = data.value
     form.all_machines = data.all_machines
     form.active = data.active
+    form.use_litellm = data.use_litellm
     form.machine_ids = [...data.machine_ids]
     form.user_id = data.user_id
     modalInstance.show()
@@ -323,8 +336,8 @@ async function openEdit(key) {
 }
 
 async function save() {
-  if (!form.all_machines && form.machine_ids.length === 0) {
-    toast.error('Specificare almeno una tra: tutte le macchine o una macchina associata.')
+  if (!form.all_machines && form.machine_ids.length === 0 && !form.use_litellm) {
+    toast.error('Specificare almeno una tra: tutte le macchine, una macchina associata o LiteLLM.')
     return
   }
 
@@ -336,6 +349,7 @@ async function save() {
       value: form.value,
       all_machines: form.all_machines,
       active: form.active,
+      use_litellm: form.use_litellm,
       machine_ids: form.all_machines ? [] : form.machine_ids,
       user_id: form.user_id,
     }

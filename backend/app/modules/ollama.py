@@ -22,12 +22,12 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, event, false, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .. import models, options
 from ..config import BASE_DIR, settings
-from ..database import Base, SessionLocal, engine
+from ..database import Base, SessionLocal
 from ..datetime_utils import UtcDatetime
 from ..deps import get_current_user, get_db, require_module_role, require_public_page
 
@@ -78,6 +78,29 @@ class OllamaOptions(BaseModel):
         title="keep_alive allo sblocco",
         description='keep_alive applicato quando un modello viene sbloccato, in formato Ollama (es. "30m", "1h").',
     )
+    enable_litellm: bool = Field(
+        False,
+        title="Sincronizzazione con LiteLLM",
+        description="Attiva la sincronizzazione della configurazione con l'istanza di LiteLLM.",
+    )
+    litellm_url: str = Field(
+        "",
+        pattern=r"^(https?://\S+)?$",
+        title="URL di LiteLLM",
+        description="URL di connessione a LiteLLM (es. http://litellm:4000).",
+    )
+    litellm_key: str = Field(
+        "",
+        title="Chiave API di LiteLLM",
+        description="Chiave usata dalla Blattaforma per connettersi a LiteLLM e modificarne la configurazione.",
+        json_schema_extra={"secret": True},
+    )
+    litellm_read_key: str = Field(
+        "",
+        title="Chiave API di lettura di LiteLLM",
+        description="Chiave di sola lettura per usare i modelli tramite LiteLLM.",
+        json_schema_extra={"secret": True},
+    )
 
 
 MODULE_OPTIONS = OllamaOptions
@@ -108,9 +131,22 @@ class OllamaKey(Base):
     value: Mapped[str] = mapped_column(String(512), nullable=False)
     all_machines: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    use_litellm: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())
     user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+@event.listens_for(models.User, "before_delete")
+def _deactivate_deleted_user_keys(_mapper, connection, user: models.User) -> None:
+    """Il solo ON DELETE SET NULL lascerebbe funzionanti le chiavi di un utente eliminato."""
+    connection.execute(
+        OllamaKey.__table__.update()
+        .where(OllamaKey.__table__.c.user_id == user.id)
+        .values(active=False, user_id=None)
     )
 
 
@@ -192,6 +228,7 @@ class KeyCreate(BaseModel):
     value: str
     all_machines: bool = False
     active: bool = True
+    use_litellm: bool = False
     machine_ids: list[int] = []
     user_id: int | None = None
 
@@ -201,6 +238,7 @@ class KeyUpdate(BaseModel):
     value: str | None = None
     all_machines: bool | None = None
     active: bool | None = None
+    use_litellm: bool | None = None
     machine_ids: list[int] | None = None
     user_id: int | None = None
 
@@ -211,6 +249,7 @@ class KeyOut(BaseModel):
     masked_value: str
     all_machines: bool
     active: bool
+    use_litellm: bool
     machine_ids: list[int]
     machine_names: list[str]
     user_id: int | None = None
@@ -223,6 +262,7 @@ class KeyDetail(BaseModel):
     value: str
     all_machines: bool
     active: bool
+    use_litellm: bool
     machine_ids: list[int]
     machine_names: list[str]
     user_id: int | None = None
@@ -241,6 +281,7 @@ class MyKeyDetail(BaseModel):
     name: str
     masked_value: str
     active: bool
+    use_litellm: bool
     all_machines: bool
     machine_names: list[str]
 
@@ -377,11 +418,11 @@ def _mask_value(value: str) -> str:
     return "•" * min(len(value) - 5, 8) + value[-5:]
 
 
-def _validate_key_rule(all_machines: bool, machine_ids: list[int]) -> None:
-    if not all_machines and not machine_ids:
+def _validate_key_rule(all_machines: bool, machine_ids: list[int], use_litellm: bool) -> None:
+    if not all_machines and not machine_ids and not use_litellm:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Specificare almeno una tra: tutte le macchine o una macchina associata",
+            detail="Specificare almeno una tra: tutte le macchine, una macchina associata o LiteLLM",
         )
 
 
@@ -414,6 +455,11 @@ def _set_key_machines(db: Session, key_id: int, machine_ids: list[int]) -> None:
         )
 
 
+def _check_key_user(db: Session, user_id: int | None) -> None:
+    if user_id is not None and db.get(models.User, user_id) is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Utente associato non trovato")
+
+
 def _key_user_email(db: Session, user_id: int | None) -> str | None:
     if user_id is None:
         return None
@@ -433,6 +479,7 @@ def _to_key_out(db: Session, key: OllamaKey) -> KeyOut:
         masked_value=_mask_value(key.value),
         all_machines=key.all_machines,
         active=key.active,
+        use_litellm=key.use_litellm,
         machine_ids=machine_ids,
         machine_names=machine_names,
         user_id=key.user_id,
@@ -452,6 +499,7 @@ def _to_key_detail(db: Session, key: OllamaKey) -> KeyDetail:
         value=key.value,
         all_machines=key.all_machines,
         active=key.active,
+        use_litellm=key.use_litellm,
         machine_ids=machine_ids,
         machine_names=machine_names,
         user_id=key.user_id,
@@ -479,6 +527,7 @@ def _to_my_key_detail(db: Session, key: OllamaKey) -> MyKeyDetail:
         name=key.name,
         masked_value=_mask_value(key.value),
         active=key.active,
+        use_litellm=key.use_litellm,
         all_machines=key.all_machines,
         machine_names=machine_names,
     )
@@ -859,13 +908,15 @@ def create_key(
     _require_role(roles, "machines")
 
     machine_ids = [] if payload.all_machines else payload.machine_ids
-    _validate_key_rule(payload.all_machines, machine_ids)
+    _validate_key_rule(payload.all_machines, machine_ids, payload.use_litellm)
+    _check_key_user(db, payload.user_id)
 
     key = OllamaKey(
         name=payload.name,
         value=payload.value,
         all_machines=payload.all_machines,
         active=payload.active,
+        use_litellm=payload.use_litellm,
         user_id=payload.user_id,
     )
     db.add(key)
@@ -944,6 +995,7 @@ def update_key(
     key = _get_key_or_404(db, key_id)
 
     data = payload.model_dump(exclude_unset=True)
+    _check_key_user(db, data.get("user_id"))
     for field in ("name", "value", "user_id"):
         if field in data:
             setattr(key, field, data[field])
@@ -951,6 +1003,8 @@ def update_key(
         key.active = data["active"]
     if "all_machines" in data and data["all_machines"] is not None:
         key.all_machines = data["all_machines"]
+    if "use_litellm" in data and data["use_litellm"] is not None:
+        key.use_litellm = data["use_litellm"]
 
     machine_ids = data.get("machine_ids")
     if key.all_machines:
@@ -958,7 +1012,7 @@ def update_key(
     elif machine_ids is None:
         machine_ids = _key_machine_ids(db, key.id)
 
-    _validate_key_rule(key.all_machines, machine_ids)
+    _validate_key_rule(key.all_machines, machine_ids, key.use_litellm)
     _set_key_machines(db, key.id, machine_ids)
 
     db.commit()
