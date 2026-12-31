@@ -69,11 +69,17 @@ restituisce l'oggetto `models.User`. Per accedere al DB:
 `Depends(get_db)` (da `app.deps`) dà una sessione SQLAlchemy.
 
 Se il modulo ha bisogno di proprie tabelle: definire i modelli SQLAlchemy nel
-file ereditando da `app.database.Base`, e alla fine del file chiamare
-esplicitamente `Base.metadata.create_all(bind=engine)` (import da
-`app.database`). È necessario perché il bootstrap del DB avviene **prima**
-che i file dei moduli vengano importati; la chiamata è idempotente (crea solo
-le tabelle mancanti), quindi ripeterla non ha effetti collaterali.
+file ereditando da `app.database.Base` e aggiungere una migrazione Alembic in
+`backend/migrations/versions/` (da `backend/`, con `DB_PATH` che punta a un
+database di sviluppo già aggiornato con `alembic upgrade head`):
+`alembic revision --autogenerate --rev-id <NNNN> -m "descrizione"`. Lo stesso
+vale per ogni modifica successiva alle tabelle. Le migrazioni vengono
+applicate da sole all'avvio del backend; **non** usare
+`Base.metadata.create_all()`.
+
+Il file non deve avere effetti collaterali all'import (anche Alembic importa i
+moduli). Per avviare un thread in background esportare `MODULE_STARTUP`, una
+funzione senza argomenti che il framework chiama una volta all'avvio.
 
 ### Opzioni del modulo (facoltative)
 
@@ -272,12 +278,13 @@ onMounted(async () => {
    con `require_module_role`.
 3. Creare `frontend/src/modules/<MODULE_NAME>/index.js` + i componenti
    `.vue` necessari.
-4. Riavviare il backend (uvicorn) → il modulo compare nella tabella
+4. Se il modulo ha tabelle proprie, generare e rileggere la migrazione Alembic.
+5. Riavviare il backend (uvicorn) → il modulo compare nella tabella
    `modules` e i suoi endpoint sono attivi.
-5. Da admin, in Amministrazione → Utenti/Gruppi, assegnare i ruoli del nuovo
+6. Da admin, in Amministrazione → Utenti/Gruppi, assegnare i ruoli del nuovo
    modulo a chi deve poterlo usare (il modulo di per sé non concede accesso
    a nessuno, nemmeno a chi lo crea).
-6. Verificare che un utente senza permessi non veda la voce di menu e
+7. Verificare che un utente senza permessi non veda la voce di menu e
    riceva 403 sia sulla rotta frontend `/modules/<name>` sia sulle API del
    modulo.
 

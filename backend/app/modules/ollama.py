@@ -1684,5 +1684,4 @@ def _start_pin_scheduler() -> None:
     threading.Thread(target=_pin_scheduler_loop, name="ollama-pin-scheduler", daemon=True).start()
 
 
-Base.metadata.create_all(bind=engine)
-_start_pin_scheduler()
+MODULE_STARTUP = _start_pin_scheduler

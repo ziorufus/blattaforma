@@ -21,7 +21,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueCon
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .. import models
-from ..database import Base, engine
+from ..database import Base
 from ..datetime_utils import UtcDatetime
 from ..deps import get_current_user, get_db, require_module_role
 
@@ -502,6 +502,3 @@ def check_control_key(
     )
     if not match:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
-
-
-Base.metadata.create_all(bind=engine)

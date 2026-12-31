@@ -7,7 +7,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import models
 from .auth import create_access_token, decode_access_token
 from .config import settings
-from .database import Base, SessionLocal, add_missing_column, engine
+from .database import SessionLocal, upgrade_database
 from .module_loader import load_modules
 from .routers import auth as auth_router
 from .routers import groups as groups_router
@@ -50,8 +50,7 @@ async def sliding_token_refresh(request: Request, call_next):
 
 
 def bootstrap_database() -> None:
-    Base.metadata.create_all(bind=engine)
-    add_missing_column("modules", "enabled", "BOOLEAN NOT NULL DEFAULT 1")
+    upgrade_database()
 
     db = SessionLocal()
     try:

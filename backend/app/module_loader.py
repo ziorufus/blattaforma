@@ -15,6 +15,10 @@ Optionally:
                          public.js (page_key = the route `name`); each one
                          gets an admin on/off switch. Guard the endpoints
                          feeding a page with deps.require_public_page.
+  MODULE_STARTUP      -- a callable run once when the app starts, after the
+                         module is mounted (e.g. to start a background
+                         thread). Importing a module must have no side
+                         effects: Alembic imports them too.
 
 Every route of a module disabled from the admin options page answers 404.
 """
@@ -55,6 +59,7 @@ def discover_modules() -> list[dict]:
         router = getattr(mod, "router", None)
         module_options = getattr(mod, "MODULE_OPTIONS", None)
         public_pages = getattr(mod, "MODULE_PUBLIC_PAGES", None) or {}
+        startup = getattr(mod, "MODULE_STARTUP", None)
 
         if not name or not label or roles is None or router is None:
             logger.warning(
@@ -97,6 +102,7 @@ def discover_modules() -> list[dict]:
                 "roles": list(roles),
                 "router": router,
                 "options": module_options,
+                "startup": startup,
             }
         )
 
@@ -127,6 +133,7 @@ def load_modules(app: FastAPI) -> None:
     manifests = discover_modules()
 
     seen_names = set()
+    startup_hooks = []
     for manifest in manifests:
         if manifest["name"] in seen_names:
             logger.warning("Duplicate module name '%s' skipped", manifest["name"])
@@ -141,6 +148,10 @@ def load_modules(app: FastAPI) -> None:
         )
         if manifest["options"] is not None:
             options.register_scope(manifest["name"], manifest["options"])
+        if manifest["startup"] is not None:
+            startup_hooks.append(manifest["startup"])
 
     sync_modules_to_db(manifests)
+    for startup in startup_hooks:
+        startup()
     logger.info("Loaded %d module(s): %s", len(seen_names), ", ".join(sorted(seen_names)) or "-")

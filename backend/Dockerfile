@@ -13,6 +13,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copia il codice
 COPY app/ ./app/
+COPY migrations/ ./migrations/
+COPY alembic.ini .
 
 EXPOSE 8000
 

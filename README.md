@@ -19,6 +19,8 @@ blattaforma/
 │   │   ├── modules/           # <-- un file .py per ogni modulo
 │   │   │   └── hello_world.py
 │   │   └── routers/           # auth, users, groups, modules
+│   ├── migrations/            # migrazioni Alembic (versions/)
+│   ├── alembic.ini
 │   ├── requirements.txt
 │   └── .env.example
 └── frontend/
@@ -48,6 +50,24 @@ inserito un account amministratore con l'email indicata in `ADMIN_EMAIL`
 (default `admin@example.com`). Questo avviene **solo** se il DB è vuoto: nelle
 esecuzioni successive la tabella utenti non viene più toccata, quindi puoi
 modificarla liberamente a mano.
+
+### Migrazioni del database (Alembic)
+
+A ogni avvio il backend porta da solo il database all'ultima migrazione
+(`alembic upgrade head`), sia che sia vuoto sia che esista già. Per cambiare lo
+schema, core o di un modulo:
+
+```bash
+cd backend && source venv/bin/activate
+export DB_PATH=/tmp/dev.db                             # mai il DB di produzione
+alembic upgrade head
+# ...modifica i modelli SQLAlchemy, poi:
+alembic revision --autogenerate --rev-id 0004 -m "descrizione"
+```
+
+Rileggi sempre il file generato in `migrations/versions/` prima di committarlo:
+verrà applicato al riavvio successivo. Conviene fare una copia del DB prima di
+ogni deploy che contiene migrazioni.
 
 ### Frontend
 
@@ -129,7 +149,10 @@ def endpoint(roles: list[str] = Depends(require_module_role(MODULE_NAME))):
 
 Al riavvio del backend il file viene scoperto automaticamente, il router
 viene montato su `/api/modules/{MODULE_NAME}/...` e il modulo viene
-registrato (o aggiornato) nella tabella `modules`.
+registrato (o aggiornato) nella tabella `modules`. Se il modulo ha tabelle
+proprie serve una migrazione Alembic (vedi sopra). Il file non deve avere
+effetti collaterali all'import: un thread in background si avvia esportando
+`MODULE_STARTUP`, una funzione chiamata una volta all'avvio dell'app.
 
 **Opzioni del modulo (facoltative).**
 

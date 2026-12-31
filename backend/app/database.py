@@ -1,13 +1,24 @@
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.exc import OperationalError
+import fcntl
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-from .config import settings
+from .config import BASE_DIR, settings
 
 engine = create_engine(
     settings.database_url,
     connect_args={"check_same_thread": False},
 )
+
+
+@event.listens_for(engine, "connect")
+def _enable_foreign_keys(dbapi_connection, _record) -> None:
+    # SQLite ignora le chiavi esterne (e gli ON DELETE) se non lo si chiede
+    # esplicitamente su ogni connessione.
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -24,17 +35,9 @@ def get_db():
         db.close()
 
 
-def add_missing_column(table: str, column: str, ddl: str) -> None:
-    """create_all crea solo le tabelle mancanti, non aggiunge colonne a quelle
-    esistenti: questa è la (minima) migrazione per i DB creati prima che la
-    colonna esistesse. `ddl` è la definizione SQL, es. "BOOLEAN NOT NULL DEFAULT 1"."""
-    if column in {c["name"] for c in inspect(engine).get_columns(table)}:
-        return
-    try:
-        with engine.begin() as conn:
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
-    except OperationalError:
-        # Gli altri worker uvicorn eseguono lo stesso bootstrap in parallelo:
-        # se uno ha appena aggiunto la colonna, l'ALTER qui fallisce.
-        if column not in {c["name"] for c in inspect(engine).get_columns(table)}:
-            raise
+def upgrade_database() -> None:
+    """Porta lo schema all'ultima migrazione Alembic (backend/migrations). Il
+    file lock serializza i worker uvicorn che si avviano in parallelo."""
+    with open(BASE_DIR / "migrations.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        command.upgrade(Config(BASE_DIR / "alembic.ini"), "head")

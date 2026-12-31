@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .. import options
 from ..config import BASE_DIR
-from ..database import Base, SessionLocal, engine
+from ..database import Base, SessionLocal
 from ..datetime_utils import UtcDatetime
 from ..deps import get_db, require_module_role, require_public_page
 
@@ -309,5 +309,4 @@ def _start_scheduler() -> None:
     threading.Thread(target=_scheduler_loop, name="api-status-scheduler", daemon=True).start()
 
 
-Base.metadata.create_all(bind=engine)
-_start_scheduler()
+MODULE_STARTUP = _start_scheduler
