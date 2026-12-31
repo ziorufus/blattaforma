@@ -16,9 +16,11 @@ import re
 import secrets
 import threading
 import time
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
@@ -70,6 +72,9 @@ LITELLM_ALL_MODELS = "all-proxy-models"
 # LiteLLM registra una richiesta quando finisce, ma con l'orario di inizio: a
 # ogni giro si rilegge questo intervallo per non perdere quelle lunghe.
 LITELLM_LOG_OVERLAP = timedelta(hours=2)
+
+# I giorni del grafico mensile iniziano a mezzanotte in questo fuso.
+USAGE_TIMEZONE = ZoneInfo("Europe/Rome")
 
 # Timeout (in secondi) per le chiamate httpx verso le macchine Ollama.
 AUTH_CHECK_TIMEOUT = 5.0
@@ -627,12 +632,14 @@ def _generate_key_value() -> str:
 
 
 def _bucketize(
-    rows: list[OllamaKeyLog], start: datetime, bucket_seconds: int, num_buckets: int
+    rows: list[OllamaKeyLog], starts: list[datetime], labels: list[datetime]
 ) -> list[KeyUsageBucket]:
-    counts = [{"total": 0, "allowed": 0, "denied": 0} for _ in range(num_buckets)]
+    """Conta gli accessi per intervallo: ognuno va da un elemento di starts al
+    successivo, l'ultimo fino a ora. Tutti gli orari sono UTC senza fuso."""
+    counts = [{"total": 0, "allowed": 0, "denied": 0} for _ in starts]
     for row in rows:
-        idx = int((row.created_at - start).total_seconds() // bucket_seconds)
-        if 0 <= idx < num_buckets:
+        idx = bisect_right(starts, row.created_at) - 1
+        if idx >= 0:
             bucket = counts[idx]
             bucket["total"] += 1
             if row.response_code == status.HTTP_204_NO_CONTENT:
@@ -640,12 +647,26 @@ def _bucketize(
             else:
                 bucket["denied"] += 1
     return [
-        KeyUsageBucket(
-            label=(start + timedelta(seconds=bucket_seconds * i)).replace(tzinfo=timezone.utc).isoformat(),
-            **counts[i],
-        )
-        for i in range(num_buckets)
+        KeyUsageBucket(label=label.replace(tzinfo=timezone.utc).isoformat(), **count)
+        for label, count in zip(labels, counts)
     ]
+
+
+def _local_days(now: datetime, num_days: int) -> tuple[list[datetime], list[datetime]]:
+    """Mezzanotte e mezzogiorno (in UTC senza fuso) degli ultimi num_days giorni
+    di calendario, oggi compreso. Il giorno del cambio d'ora dura 23 o 25 ore."""
+    today = now.replace(tzinfo=timezone.utc).astimezone(USAGE_TIMEZONE).date()
+    days = [today - timedelta(days=i) for i in reversed(range(num_days))]
+
+    def at(hour: int) -> list[datetime]:
+        return [
+            datetime(d.year, d.month, d.day, hour, tzinfo=USAGE_TIMEZONE)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            for d in days
+        ]
+
+    return at(0), at(12)
 
 
 def _auth_header(api_key: str) -> dict[str, str]:
@@ -1039,7 +1060,10 @@ def _compute_key_usage(db: Session, key_id: int) -> KeyUsageOut:
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     day_start = now - timedelta(hours=24)
-    month_start = now - timedelta(days=30)
+    hours = [day_start + timedelta(hours=i) for i in range(24)]
+    # Il mezzogiorno come etichetta: il browser mostra la data giusta anche da
+    # un fuso diverso.
+    days, day_labels = _local_days(now, 30)
 
     hourly_rows = (
         db.query(OllamaKeyLog)
@@ -1048,14 +1072,14 @@ def _compute_key_usage(db: Session, key_id: int) -> KeyUsageOut:
     )
     daily_rows = (
         db.query(OllamaKeyLog)
-        .filter(OllamaKeyLog.key_id == key_id, OllamaKeyLog.created_at >= month_start)
+        .filter(OllamaKeyLog.key_id == key_id, OllamaKeyLog.created_at >= days[0])
         .all()
     )
 
     return KeyUsageOut(
         recent=recent,
-        hourly=_bucketize(hourly_rows, day_start, 3600, 24),
-        daily=_bucketize(daily_rows, month_start, 86400, 30),
+        hourly=_bucketize(hourly_rows, hours, hours),
+        daily=_bucketize(daily_rows, days, day_labels),
     )
 
 
