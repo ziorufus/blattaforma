@@ -23,9 +23,14 @@
         <span class="badge me-2" :class="key.active ? 'text-bg-success' : 'text-bg-secondary'">
           {{ key.active ? 'Attivo' : 'Disattivo' }}
         </span>
-        <span v-if="key.use_litellm" class="badge text-bg-info me-2">LiteLLM</span>
+        <span v-if="key.use_litellm" class="badge text-bg-info me-2">
+          {{ key.litellm_all_models ? 'LiteLLM: tutti i modelli' : 'LiteLLM' }}
+        </span>
         <span v-if="key.all_machines" class="badge text-bg-info">Tutte le macchine</span>
         <span v-else-if="key.machine_names.length" class="text-muted">{{ key.machine_names.join(', ') }}</span>
+        <div v-if="key.use_litellm" class="small text-muted mt-2">
+          Su LiteLLM la chiave va usata con il prefisso <code>sk-</code>.
+        </div>
       </div>
 
       <div class="row g-3 mb-4">

@@ -86,6 +86,18 @@
               <input v-model="form.ip_address" type="text" class="form-control" required />
             </div>
             <div class="mb-3">
+              <label class="form-label">URL di Ollama per LiteLLM (facoltativo)</label>
+              <input
+                v-model.trim="form.ollama_url"
+                type="text"
+                class="form-control"
+                placeholder="es. https://ollama.example.com"
+              />
+              <div class="form-text">
+                Se vuoto, LiteLLM usa l'indirizzo IP e la porta configurata nelle opzioni.
+              </div>
+            </div>
+            <div class="mb-3">
               <label class="form-label">Sistema operativo</label>
               <select v-model="form.os" class="form-select" required>
                 <option value="linux">Linux</option>
@@ -163,6 +175,7 @@ const form = reactive({
   name: '',
   slug: '',
   ip_address: '',
+  ollama_url: '',
   os: 'linux',
   api_key_read: '',
   api_key_write: '',
@@ -198,6 +211,7 @@ function resetForm() {
   form.name = ''
   form.slug = ''
   form.ip_address = ''
+  form.ollama_url = ''
   form.os = 'linux'
   form.api_key_read = ''
   form.api_key_write = ''
@@ -215,6 +229,7 @@ function openEdit(machine) {
   form.name = machine.name
   form.slug = machine.slug
   form.ip_address = machine.ip_address
+  form.ollama_url = machine.ollama_url || ''
   form.os = machine.os
   form.api_key_read = ''
   form.api_key_write = ''
@@ -232,6 +247,7 @@ async function save() {
         name: form.name,
         slug: form.slug,
         ip_address: form.ip_address,
+        ollama_url: form.ollama_url || null,
         os: form.os,
         api_key_read: form.api_key_read,
         api_key_write: form.api_key_write || null,
@@ -241,6 +257,7 @@ async function save() {
         name: form.name,
         slug: form.slug,
         ip_address: form.ip_address,
+        ollama_url: form.ollama_url || null,
         os: form.os,
       }
       if (form.api_key_read) payload.api_key_read = form.api_key_read

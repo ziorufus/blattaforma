@@ -44,7 +44,7 @@
             </td>
             <td>
               <span class="badge" :class="k.use_litellm ? 'text-bg-success' : 'text-bg-secondary'">
-                {{ k.use_litellm ? 'Sì' : 'No' }}
+                {{ k.litellm_all_models ? 'Tutti i modelli' : k.use_litellm ? 'Sì' : 'No' }}
               </span>
             </td>
             <td>
@@ -134,8 +134,29 @@
               <label class="form-check-label" for="active">Attivo</label>
             </div>
             <div class="form-check mb-3">
-              <input id="use-litellm" v-model="form.use_litellm" class="form-check-input" type="checkbox" />
+              <input
+                id="use-litellm"
+                v-model="form.use_litellm"
+                class="form-check-input"
+                type="checkbox"
+                @change="!form.use_litellm && (form.litellm_all_models = false)"
+              />
               <label class="form-check-label" for="use-litellm">Può usare LiteLLM</label>
+              <div class="form-text">Su LiteLLM la chiave va usata con il prefisso <code>sk-</code>.</div>
+              <div v-if="form.use_litellm" class="form-check mt-2">
+                <input
+                  id="litellm-all-models"
+                  v-model="form.litellm_all_models"
+                  class="form-check-input"
+                  type="checkbox"
+                />
+                <label class="form-check-label" for="litellm-all-models">
+                  Anche gli altri modelli di LiteLLM
+                </label>
+                <div class="form-text">
+                  Senza questa spunta la chiave usa solo i modelli Ollama (<code>ollama_</code>).
+                </div>
+              </div>
             </div>
             <div class="mb-3">
               <label class="form-label">Utente associato</label>
@@ -209,6 +230,7 @@ const form = reactive({
   all_machines: false,
   active: true,
   use_litellm: false,
+  litellm_all_models: false,
   machine_ids: [],
   user_id: null,
 })
@@ -262,6 +284,7 @@ function resetForm() {
   form.all_machines = false
   form.active = true
   form.use_litellm = false
+  form.litellm_all_models = false
   form.machine_ids = []
   form.user_id = null
 }
@@ -327,6 +350,7 @@ async function openEdit(key) {
     form.all_machines = data.all_machines
     form.active = data.active
     form.use_litellm = data.use_litellm
+    form.litellm_all_models = data.litellm_all_models
     form.machine_ids = [...data.machine_ids]
     form.user_id = data.user_id
     modalInstance.show()
@@ -350,6 +374,7 @@ async function save() {
       all_machines: form.all_machines,
       active: form.active,
       use_litellm: form.use_litellm,
+      litellm_all_models: form.litellm_all_models,
       machine_ids: form.all_machines ? [] : form.machine_ids,
       user_id: form.user_id,
     }

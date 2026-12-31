@@ -62,7 +62,7 @@ cd backend && source venv/bin/activate
 export DB_PATH=/tmp/dev.db                             # mai il DB di produzione
 alembic upgrade head
 # ...modifica i modelli SQLAlchemy, poi:
-alembic revision --autogenerate --rev-id 0004 -m "descrizione"
+alembic revision --autogenerate --rev-id 0006 -m "descrizione"
 ```
 
 Rileggi sempre il file generato in `migrations/versions/` prima di committarlo:

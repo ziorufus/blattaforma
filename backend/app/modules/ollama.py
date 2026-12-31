@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, event, false, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .. import models, options
+from .. import litellm_sync, models, options
 from ..config import BASE_DIR, settings
 from ..database import Base, SessionLocal
 from ..datetime_utils import UtcDatetime
@@ -43,6 +44,15 @@ OLLAMA_WRITE_PORT = 11436
 NODE_EXPORTER_PORT = 9100
 
 SLUG_PATTERN = r"^[a-z0-9-]+$"
+OPTIONAL_URL_PATTERN = r"^(https?://\S+)?$"
+
+# Modelli e chiavi con questo prefisso su LiteLLM appartengono al modulo: il
+# worker elimina quelli che non riconosce.
+LITELLM_PREFIX = "ollama_"
+# Gruppo di accesso dei modelli: limita le chiavi ai soli modelli del modulo.
+LITELLM_ACCESS_GROUP = "ollama_models"
+# Nome speciale di LiteLLM: tutti i modelli, anche quelli aggiunti da altri.
+LITELLM_ALL_MODELS = "all-proxy-models"
 
 # Timeout (in secondi) per le chiamate httpx verso le macchine Ollama.
 AUTH_CHECK_TIMEOUT = 5.0
@@ -81,11 +91,14 @@ class OllamaOptions(BaseModel):
     enable_litellm: bool = Field(
         False,
         title="Sincronizzazione con LiteLLM",
-        description="Attiva la sincronizzazione della configurazione con l'istanza di LiteLLM.",
+        description=(
+            "Pubblica su LiteLLM i modelli caricati e le chiavi abilitate. Se viene disattivata, "
+            "modelli e chiavi pubblicati dal modulo vengono rimossi da LiteLLM."
+        ),
     )
     litellm_url: str = Field(
         "",
-        pattern=r"^(https?://\S+)?$",
+        pattern=OPTIONAL_URL_PATTERN,
         title="URL di LiteLLM",
         description="URL di connessione a LiteLLM (es. http://litellm:4000).",
     )
@@ -97,9 +110,25 @@ class OllamaOptions(BaseModel):
     )
     litellm_read_key: str = Field(
         "",
-        title="Chiave API di lettura di LiteLLM",
-        description="Chiave di sola lettura per usare i modelli tramite LiteLLM.",
+        title="Chiave di LiteLLM per le macchine Ollama",
+        description=(
+            "Chiave API della Blattaforma con cui LiteLLM si collega alle macchine Ollama: "
+            "deve essere attiva e valida per tutte le macchine."
+        ),
         json_schema_extra={"secret": True},
+    )
+    litellm_sync_minutes: int = Field(
+        1,
+        ge=1,
+        title="Intervallo di sincronizzazione con LiteLLM (minuti)",
+        description="Ogni quanti minuti modelli caricati e chiavi vengono allineati su LiteLLM.",
+    )
+    ollama_port: int = Field(
+        OLLAMA_READ_PORT,
+        ge=1,
+        le=65535,
+        title="Porta di Ollama per LiteLLM",
+        description="Porta usata da LiteLLM per collegarsi all'IP delle macchine che non hanno un URL di Ollama.",
     )
 
 
@@ -121,6 +150,8 @@ class OllamaMachine(Base):
     api_key_read: Mapped[str] = mapped_column(String(512), nullable=False)
     api_key_write: Mapped[str | None] = mapped_column(String(512), nullable=True)
     os: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Come LiteLLM raggiunge la macchina; NULL = http://<ip_address>:<ollama_port>.
+    ollama_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
 
 
 class OllamaKey(Base):
@@ -132,6 +163,10 @@ class OllamaKey(Base):
     all_machines: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     use_litellm: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    # Solo con use_litellm: estende la chiave ai modelli LiteLLM non gestiti da questo modulo.
+    litellm_all_models: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
     created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())
@@ -201,6 +236,7 @@ class MachineCreate(BaseModel):
     api_key_read: str
     api_key_write: str | None = None
     os: Literal["macos", "linux"]
+    ollama_url: str | None = Field(default=None, pattern=OPTIONAL_URL_PATTERN)
 
 
 class MachineUpdate(BaseModel):
@@ -210,6 +246,7 @@ class MachineUpdate(BaseModel):
     api_key_read: str | None = None
     api_key_write: str | None = None
     os: Literal["macos", "linux"] | None = None
+    ollama_url: str | None = Field(default=None, pattern=OPTIONAL_URL_PATTERN)
 
 
 class MachineOut(BaseModel):
@@ -220,6 +257,7 @@ class MachineOut(BaseModel):
     slug: str
     ip_address: str
     os: str
+    ollama_url: str | None = None
     has_write_key: bool
 
 
@@ -229,6 +267,7 @@ class KeyCreate(BaseModel):
     all_machines: bool = False
     active: bool = True
     use_litellm: bool = False
+    litellm_all_models: bool = False
     machine_ids: list[int] = []
     user_id: int | None = None
 
@@ -239,6 +278,7 @@ class KeyUpdate(BaseModel):
     all_machines: bool | None = None
     active: bool | None = None
     use_litellm: bool | None = None
+    litellm_all_models: bool | None = None
     machine_ids: list[int] | None = None
     user_id: int | None = None
 
@@ -250,6 +290,7 @@ class KeyOut(BaseModel):
     all_machines: bool
     active: bool
     use_litellm: bool
+    litellm_all_models: bool
     machine_ids: list[int]
     machine_names: list[str]
     user_id: int | None = None
@@ -263,6 +304,7 @@ class KeyDetail(BaseModel):
     all_machines: bool
     active: bool
     use_litellm: bool
+    litellm_all_models: bool
     machine_ids: list[int]
     machine_names: list[str]
     user_id: int | None = None
@@ -282,6 +324,7 @@ class MyKeyDetail(BaseModel):
     masked_value: str
     active: bool
     use_litellm: bool
+    litellm_all_models: bool
     all_machines: bool
     machine_names: list[str]
 
@@ -378,6 +421,7 @@ def _to_machine_out(machine: OllamaMachine) -> MachineOut:
         slug=machine.slug,
         ip_address=machine.ip_address,
         os=machine.os,
+        ollama_url=machine.ollama_url,
         has_write_key=bool(machine.api_key_write),
     )
 
@@ -480,6 +524,7 @@ def _to_key_out(db: Session, key: OllamaKey) -> KeyOut:
         all_machines=key.all_machines,
         active=key.active,
         use_litellm=key.use_litellm,
+        litellm_all_models=key.litellm_all_models,
         machine_ids=machine_ids,
         machine_names=machine_names,
         user_id=key.user_id,
@@ -500,6 +545,7 @@ def _to_key_detail(db: Session, key: OllamaKey) -> KeyDetail:
         all_machines=key.all_machines,
         active=key.active,
         use_litellm=key.use_litellm,
+        litellm_all_models=key.litellm_all_models,
         machine_ids=machine_ids,
         machine_names=machine_names,
         user_id=key.user_id,
@@ -528,6 +574,7 @@ def _to_my_key_detail(db: Session, key: OllamaKey) -> MyKeyDetail:
         masked_value=_mask_value(key.value),
         active=key.active,
         use_litellm=key.use_litellm,
+        litellm_all_models=key.litellm_all_models,
         all_machines=key.all_machines,
         machine_names=machine_names,
     )
@@ -740,6 +787,7 @@ def create_machine(
     _require_role(roles, "machines")
     _check_slug_unique(db, payload.slug)
     machine = OllamaMachine(**payload.model_dump())
+    machine.ollama_url = payload.ollama_url or None
     db.add(machine)
     db.commit()
     db.refresh(machine)
@@ -766,6 +814,8 @@ def update_machine(
         machine.api_key_read = data["api_key_read"]
     if "api_key_write" in data:
         machine.api_key_write = data["api_key_write"] or None
+    if "ollama_url" in data:
+        machine.ollama_url = data["ollama_url"] or None
 
     db.commit()
     db.refresh(machine)
@@ -917,6 +967,7 @@ def create_key(
         all_machines=payload.all_machines,
         active=payload.active,
         use_litellm=payload.use_litellm,
+        litellm_all_models=payload.use_litellm and payload.litellm_all_models,
         user_id=payload.user_id,
     )
     db.add(key)
@@ -1005,6 +1056,10 @@ def update_key(
         key.all_machines = data["all_machines"]
     if "use_litellm" in data and data["use_litellm"] is not None:
         key.use_litellm = data["use_litellm"]
+    if "litellm_all_models" in data and data["litellm_all_models"] is not None:
+        key.litellm_all_models = data["litellm_all_models"]
+    if not key.use_litellm:
+        key.litellm_all_models = False
 
     machine_ids = data.get("machine_ids")
     if key.all_machines:
@@ -1628,6 +1683,9 @@ def _pin_scheduler_loop() -> None:
     while _acquire_scheduler_lock() is None:
         time.sleep(60)
 
+    # Thread a parte: ricaricare un modello bloccato può richiedere molti minuti.
+    threading.Thread(target=_litellm_sync_loop, name="ollama-litellm-sync", daemon=True).start()
+
     logger.info("Ollama: scheduler dei modelli bloccati avviato")
     time.sleep(10)  # lascia stabilizzare l'avvio
     while True:
@@ -1727,6 +1785,126 @@ def _reload_pinned_model(client: httpx.Client, machine: OllamaMachine, pin: Olla
     )
     resp.raise_for_status()
     logger.info("Ollama: modello bloccato %s ricaricato su %s", pin.model, machine.slug)
+
+
+# ---------- Sincronizzazione con LiteLLM ----------
+#
+# Avviata dal worker che detiene il lock dello scheduler. A ogni giro pubblica
+# su LiteLLM i modelli caricati in RAM e le chiavi abilitate, e toglie quelli
+# che non lo sono più. Lo stesso modello caricato su più macchine ha lo stesso
+# nome, quindi LiteLLM distribuisce le richieste.
+
+
+def _litellm_sync_loop() -> None:
+    logger.info("Ollama: sincronizzazione con LiteLLM avviata")
+    # Da spenta si svuota LiteLLM una volta sola, ma anche dopo un riavvio:
+    # potrebbe essere stata disattivata a backend fermo.
+    cleared = False
+    while True:
+        minutes = OllamaOptions().litellm_sync_minutes
+        try:
+            opts = options.read_options(MODULE_NAME)
+            minutes = opts.litellm_sync_minutes
+            if opts.enable_litellm and options.module_enabled(MODULE_NAME):
+                cleared = False
+                _sync_litellm(opts)
+            elif not cleared:
+                cleared = _clear_litellm(opts)
+        except Exception:
+            logger.exception("Ollama: sincronizzazione con LiteLLM fallita")
+        time.sleep(minutes * 60)
+
+
+def _clear_litellm(opts: OllamaOptions) -> bool:
+    """Toglie da LiteLLM tutto ciò che il modulo ha pubblicato. False se resta
+    qualcosa da rimuovere."""
+    if not (opts.litellm_url and opts.litellm_key):
+        return True
+    with litellm_sync.client(opts.litellm_url, opts.litellm_key) as http:
+        keys_ok = litellm_sync.sync_keys(http, LITELLM_PREFIX, [])
+        models_ok = litellm_sync.sync_models(http, LITELLM_PREFIX, [])
+    return keys_ok and models_ok
+
+
+def _sync_litellm(opts: OllamaOptions) -> None:
+    if not (opts.litellm_url and opts.litellm_key and opts.litellm_read_key):
+        logger.warning("Ollama: sincronizzazione con LiteLLM attiva ma URL o chiavi non configurati")
+        return
+
+    # La sessione si chiude prima di ogni chiamata di rete: una lettura rimasta
+    # aperta impedirebbe a /check di scrivere il log, bloccando le macchine.
+    db = SessionLocal()
+    try:
+        machines = db.query(OllamaMachine).order_by(OllamaMachine.id).all()
+        keys = [
+            litellm_sync.LiteLLMKey(
+                alias=f"{LITELLM_PREFIX}{k.id}_{k.name}",
+                value=litellm_sync.litellm_key_value(k.value),
+                models=[LITELLM_ALL_MODELS if k.litellm_all_models else LITELLM_ACCESS_GROUP],
+            )
+            for k in db.query(OllamaKey)
+            .filter(OllamaKey.active.is_(True), OllamaKey.use_litellm.is_(True))
+            .all()
+        ]
+        db.expunge_all()
+    finally:
+        db.close()
+
+    with litellm_sync.client(opts.litellm_url, opts.litellm_key) as http:
+        # Indipendenti: un errore sulle chiavi non deve lasciare modelli
+        # spenti su LiteLLM, e viceversa.
+        try:
+            litellm_sync.sync_keys(http, LITELLM_PREFIX, keys)
+        except Exception:
+            logger.exception("Ollama: sincronizzazione delle chiavi con LiteLLM fallita")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            found = list(pool.map(lambda m: _litellm_models(m, opts), machines))
+        litellm_sync.sync_models(http, LITELLM_PREFIX, [m for models_ in found for m in models_])
+
+
+def _litellm_api_base(machine: OllamaMachine, port: int) -> str:
+    """Endpoint compatibile OpenAI della macchina, che serve sia chat sia embedding."""
+    url = (machine.ollama_url or f"http://{machine.ip_address}:{port}").rstrip("/")
+    return url if url.endswith("/v1") else f"{url}/v1"
+
+
+def _litellm_models(machine: OllamaMachine, opts: OllamaOptions) -> list[litellm_sync.LiteLLMModel]:
+    """I modelli in RAM sulla macchina; nessuno se non risponde, così LiteLLM
+    smette di mandarle richieste."""
+    try:
+        resp = httpx.get(
+            f"http://{machine.ip_address}:{OLLAMA_READ_PORT}/api/ps",
+            headers=_auth_header(machine.api_key_read),
+            timeout=STATUS_TIMEOUT,
+        )
+        resp.raise_for_status()
+        loaded = resp.json().get("models") or []
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Ollama: %s non raggiungibile, la escludo da LiteLLM (%s)", machine.slug, exc)
+        return []
+
+    result = []
+    for m in loaded:
+        name = m.get("name") or m.get("model")
+        if not name:
+            continue
+        info: dict = {"access_groups": [LITELLM_ACCESS_GROUP]}
+        if m.get("context_length"):
+            info["max_input_tokens"] = m["context_length"]
+        result.append(
+            litellm_sync.LiteLLMModel(
+                id=f"{LITELLM_PREFIX}{machine.slug}_{name}",
+                name=f"{LITELLM_PREFIX}{_strip_derived_suffix(name)}",
+                params={
+                    "model": f"openai/{name}",
+                    "api_base": _litellm_api_base(machine, opts.ollama_port),
+                    "api_key": opts.litellm_read_key,
+                },
+                info=info,
+            )
+        )
+    return result
 
 
 def _start_pin_scheduler() -> None:
