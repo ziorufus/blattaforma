@@ -9,6 +9,7 @@ this router, which attaches the key as an `Authorization: Bearer ...` header.
 
 import asyncio
 import fcntl
+import hashlib
 import logging
 import math
 import re
@@ -23,7 +24,20 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, event, false, func
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    event,
+    false,
+    func,
+)
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .. import litellm_sync, models, options
@@ -53,6 +67,9 @@ LITELLM_PREFIX = "ollama_"
 LITELLM_ACCESS_GROUP = "ollama_models"
 # Nome speciale di LiteLLM: tutti i modelli, anche quelli aggiunti da altri.
 LITELLM_ALL_MODELS = "all-proxy-models"
+# LiteLLM registra una richiesta quando finisce, ma con l'orario di inizio: a
+# ogni giro si rilegge questo intervallo per non perdere quelle lunghe.
+LITELLM_LOG_OVERLAP = timedelta(hours=2)
 
 # Timeout (in secondi) per le chiamate httpx verso le macchine Ollama.
 AUTH_CHECK_TIMEOUT = 5.0
@@ -121,7 +138,10 @@ class OllamaOptions(BaseModel):
         1,
         ge=1,
         title="Intervallo di sincronizzazione con LiteLLM (minuti)",
-        description="Ogni quanti minuti modelli caricati e chiavi vengono allineati su LiteLLM.",
+        description=(
+            "Ogni quanti minuti modelli caricati e chiavi vengono allineati su LiteLLM "
+            "e ne vengono importati gli accessi."
+        ),
     )
     ollama_port: int = Field(
         OLLAMA_READ_PORT,
@@ -210,12 +230,27 @@ class OllamaPinnedModel(Base):
 
 class OllamaKeyLog(Base):
     __tablename__ = "ollama_keys_log"
+    __table_args__ = (
+        Index("ix_ollama_keys_log_key_id_created_at", "key_id", "created_at"),
+        Index("uq_ollama_keys_log_litellm_request_hash", "litellm_request_hash", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Slug della macchina; per i modelli LiteLLM non del modulo, il nome del modello.
     code: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[DateTime] = mapped_column(DateTime, server_default=func.now())
     response_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Importata dai log di LiteLLM, invece che registrata da /check.
+    via_litellm: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    # I campi seguenti sono valorizzati solo con via_litellm. L'hash dell'id
+    # della richiesta è unico: impedisce di importarla due volte.
+    litellm_request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 ollama_key_machine_association = Table(
@@ -1793,6 +1828,9 @@ def _reload_pinned_model(client: httpx.Client, machine: OllamaMachine, pin: Olla
 # su LiteLLM i modelli caricati in RAM e le chiavi abilitate, e toglie quelli
 # che non lo sono più. Lo stesso modello caricato su più macchine ha lo stesso
 # nome, quindi LiteLLM distribuisce le richieste.
+#
+# Importa poi in ollama_keys_log gli accessi fatti tramite LiteLLM: le macchine
+# li vedono arrivare tutti con litellm_read_key, non con la chiave dell'utente.
 
 
 def _litellm_sync_loop() -> None:
@@ -1807,7 +1845,10 @@ def _litellm_sync_loop() -> None:
             minutes = opts.litellm_sync_minutes
             if opts.enable_litellm and options.module_enabled(MODULE_NAME):
                 cleared = False
-                _sync_litellm(opts)
+                try:
+                    _sync_litellm(opts)
+                finally:
+                    _import_litellm_log(opts)
             elif not cleared:
                 cleared = _clear_litellm(opts)
         except Exception:
@@ -1820,6 +1861,7 @@ def _clear_litellm(opts: OllamaOptions) -> bool:
     qualcosa da rimuovere."""
     if not (opts.litellm_url and opts.litellm_key):
         return True
+    _import_litellm_log(opts)
     with litellm_sync.client(opts.litellm_url, opts.litellm_key) as http:
         keys_ok = litellm_sync.sync_keys(http, LITELLM_PREFIX, [])
         models_ok = litellm_sync.sync_models(http, LITELLM_PREFIX, [])
@@ -1861,6 +1903,120 @@ def _sync_litellm(opts: OllamaOptions) -> None:
         with ThreadPoolExecutor(max_workers=8) as pool:
             found = list(pool.map(lambda m: _litellm_models(m, opts), machines))
         litellm_sync.sync_models(http, LITELLM_PREFIX, [m for models_ in found for m in models_])
+
+
+# Fine dell'ultima importazione riuscita; dopo un riavvio si riparte dal DB.
+_litellm_log_until: datetime | None = None
+
+
+def _import_litellm_log(opts: OllamaOptions) -> None:
+    """Un errore qui non deve fermare la sincronizzazione: si riprova al giro dopo."""
+    global _litellm_log_until
+    if not (opts.litellm_url and opts.litellm_key):
+        return
+    try:
+        db = SessionLocal()
+        try:
+            created = {k.id: k.created_at for k in db.query(OllamaKey.id, OllamaKey.created_at)}
+            since = _litellm_log_until or (
+                db.query(func.max(OllamaKeyLog.created_at))
+                .filter(OllamaKeyLog.via_litellm.is_(True))
+                .scalar()
+            )
+        finally:
+            db.close()
+
+        if since is None:  # prima importazione: tutto lo storico
+            since = min(created.values(), default=datetime.now(timezone.utc).replace(tzinfo=None))
+        until = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        imported = 0
+        with litellm_sync.client(opts.litellm_url, opts.litellm_key) as http:
+            # Pagine in ordine di tempo, salvate una alla volta: se ci si ferma a
+            # metà si riprende da lì, e il DB non resta bloccato durante la rete.
+            for page in litellm_sync.request_log_pages(http, since - LITELLM_LOG_OVERLAP, until):
+                rows = [row for r in page if (row := _litellm_log_row(r, created)) is not None]
+                if rows:
+                    imported += _save_litellm_log(rows)
+        _litellm_log_until = until
+        if imported:
+            logger.info("Ollama: importati %d accessi da LiteLLM", imported)
+    except Exception:
+        logger.exception("Ollama: importazione degli accessi da LiteLLM fallita")
+
+
+def _save_litellm_log(rows: list[dict]) -> int:
+    db = SessionLocal()
+    try:
+        # rowcount non è affidabile con più righe: si conta la differenza.
+        hashes = [r["litellm_request_hash"] for r in rows]
+        known = {
+            h
+            for (h,) in db.query(OllamaKeyLog.litellm_request_hash).filter(
+                OllamaKeyLog.litellm_request_hash.in_(hashes)
+            )
+        }
+        new = [r for r in rows if r["litellm_request_hash"] not in known]
+        if new:
+            db.execute(
+                sqlite_insert(OllamaKeyLog).on_conflict_do_nothing(
+                    index_elements=["litellm_request_hash"]
+                ),
+                new,
+            )
+            db.commit()
+        return len(new)
+    finally:
+        db.close()
+
+
+def _litellm_log_row(entry: dict, key_created: dict[int, datetime]) -> dict | None:
+    """La riga di ollama_keys_log per una richiesta di LiteLLM; None se non è
+    di una chiave del modulo."""
+    metadata = entry.get("metadata") or {}
+    alias = re.match(rf"{LITELLM_PREFIX}(\d+)_", metadata.get("user_api_key_alias") or "")
+    if not alias:
+        return None
+    key_id = int(alias[1])
+    started = _parse_litellm_time(entry["startTime"])
+    # SQLite può riassegnare l'id di una chiave eliminata: le richieste
+    # precedenti alla creazione sono di quella vecchia.
+    if key_id not in key_created or started < key_created[key_id]:
+        return None
+
+    model_id = entry.get("model_id") or ""
+    if model_id.startswith(LITELLM_PREFIX):
+        # ollama_<slug>_<modello>: lo slug non contiene "_".
+        code = model_id.removeprefix(LITELLM_PREFIX).split("_", 1)[0]
+    else:
+        code = entry.get("model_group") or entry.get("model") or "litellm"
+
+    if entry.get("status") == "failure":
+        error = str((metadata.get("error_information") or {}).get("error_code") or "")
+        response_code = int(error) if error.isdecimal() else status.HTTP_500_INTERNAL_SERVER_ERROR
+    else:
+        response_code = status.HTTP_204_NO_CONTENT  # come gli accessi consentiti da /check
+
+    duration_ms = None
+    if entry.get("endTime"):
+        duration_ms = round((_parse_litellm_time(entry["endTime"]) - started).total_seconds() * 1000)
+    return {
+        "key_id": key_id,
+        "code": code[:255],
+        "created_at": started,
+        "response_code": response_code,
+        "via_litellm": True,
+        "litellm_request_hash": hashlib.sha256(entry["request_id"].encode()).hexdigest(),
+        "prompt_tokens": entry.get("prompt_tokens"),
+        "completion_tokens": entry.get("completion_tokens"),
+        "duration_ms": duration_ms,
+    }
+
+
+def _parse_litellm_time(value: str) -> datetime:
+    """Orario ISO di LiteLLM in UTC senza fuso, come nel resto del DB."""
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
 def _litellm_api_base(machine: OllamaMachine, port: int) -> str:

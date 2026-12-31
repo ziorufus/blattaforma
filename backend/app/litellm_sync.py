@@ -8,13 +8,17 @@ con quel prefisso, così convivono con quelli inseriti da altri.
 import hashlib
 import json
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import httpx
 
 logger = logging.getLogger("blattaforma.litellm")
 
 TIMEOUT = 20.0
+
+LOG_PAGE_SIZE = 1000  # il massimo accettato da LiteLLM
 
 # LiteLLM non restituisce mai la api_key di un modello: per accorgersi di una
 # modifica si salva in model_info un'impronta dell'intera configurazione.
@@ -149,3 +153,30 @@ def sync_keys(http: httpx.Client, prefix: str, desired: list[LiteLLMKey]) -> boo
             f"aggiunta della chiave {key.alias}",
         )
     return ok
+
+
+def request_log_pages(http: httpx.Client, start: datetime, end: datetime) -> Iterator[list[dict]]:
+    """Le richieste iniziate tra start ed end (UTC), dalla più vecchia, una
+    pagina alla volta. Comprende le chiavi di tutti: LiteLLM filtra solo per
+    alias esatto."""
+    page = 1
+    while True:
+        resp = http.get(
+            "/spend/logs/v2",
+            params={
+                "start_date": start.strftime("%Y-%m-%d %H:%M:%S"),
+                "end_date": end.strftime("%Y-%m-%d %H:%M:%S"),
+                "sort_by": "startTime",
+                "sort_order": "asc",
+                "page": page,
+                "page_size": LOG_PAGE_SIZE,
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()["data"]
+        if rows:
+            yield rows
+        # Il totale restituito può essere troncato: fa fede la pagina incompleta.
+        if len(rows) < LOG_PAGE_SIZE:
+            return
+        page += 1
